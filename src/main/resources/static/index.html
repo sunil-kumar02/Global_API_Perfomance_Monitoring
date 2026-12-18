@@ -1,0 +1,187 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>API Performance Monitor</title>
+<style>
+  body { font-family: -apple-system, Segoe UI, sans-serif; margin: 24px; color: #222; background: #f6f7f9; }
+  h1 { margin: 0 0 4px; font-size: 22px; }
+  h2 { font-size: 16px; margin: 0 0 10px; }
+  .bar { display: flex; gap: 12px; align-items: center; margin: 12px 0 16px; flex-wrap: wrap; }
+  button { padding: 7px 14px; border: 0; border-radius: 4px; background: #2563eb; color: #fff; cursor: pointer; }
+  button:disabled { background: #94a3b8; cursor: wait; }
+  button.alt { background: #e2e8f0; color: #222; }
+  .card { background: #fff; border-radius: 6px; padding: 14px; margin-bottom: 16px; box-shadow: 0 1px 2px rgba(0,0,0,.08); }
+  table { border-collapse: collapse; width: 100%; font-size: 13px; }
+  th, td { padding: 6px 8px; text-align: right; border-bottom: 1px solid #eee; }
+  th { cursor: pointer; background: #f1f5f9; user-select: none; }
+  th:first-child, td:first-child, td:nth-child(2) { text-align: left; }
+  tr.reg td { background: #fef2f2; }
+  .bad { color: #b91c1c; font-weight: 600; }
+  .good { color: #15803d; }
+  .legend span { display: inline-block; margin-right: 14px; font-size: 12px; }
+  .legend i { display: inline-block; width: 10px; height: 10px; margin-right: 4px; }
+  #msg, .note { font-size: 13px; color: #475569; }
+  svg text { font-size: 11px; fill: #475569; }
+</style>
+</head>
+<body>
+<h1>API Performance Monitor</h1>
+<div class="note" id="runinfo">Loading...</div>
+<div class="bar">
+  <button id="run">Start a new run (all users x all APIs)</button>
+  <button class="alt" id="selAll">Select all</button>
+  <button class="alt" id="selNone">Select none</button>
+  <span id="msg"></span>
+</div>
+
+<div class="card">
+  <h2>Latest run vs baseline (ms). Delta = change against the average of earlier runs.</h2>
+  <table id="tbl"><thead><tr>
+    <th data-k="sel"></th><th data-k="api">API</th><th data-k="samples">Calls OK</th><th data-k="failures">Failed</th>
+    <th data-k="avg">Avg</th><th data-k="p90">P90</th><th data-k="d90">&Delta; P90</th>
+    <th data-k="p95">P95</th><th data-k="d95">&Delta; P95</th><th data-k="p99">P99</th><th data-k="d99">&Delta; P99</th>
+    <th data-k="status">Status</th>
+  </tr></thead><tbody></tbody></table>
+</div>
+
+<div class="card">
+  <h2>Selected APIs: latest run vs baseline</h2>
+  <div class="legend" id="legend"></div>
+  <div id="bars"></div>
+</div>
+
+<div class="card">
+  <h2>Run-over-run trend
+    <select id="metric"><option value="p90">P90</option><option value="p95" selected>P95</option><option value="p99">P99</option></select>
+  </h2>
+  <div class="legend" id="tlegend"></div>
+  <div id="trend"></div>
+</div>
+
+<script>
+const COLORS = ['#2563eb','#16a34a','#dc2626','#9333ea','#ea580c','#0891b2','#ca8a04','#db2777','#4d7c0f','#475569','#7c3aed','#0d9488','#be123c'];
+const METRICS = [['p90','P90','#60a5fa','b90'],['p95','P95','#fbbf24','b95'],['p99','P99','#f87171','b99']];
+let data = { rows: [], slowMs: 1000, alertPct: 20, baselineRuns: 5, runCount: 0, runId: null };
+let trend = { runs: [], series: {} };
+let sortKey = 'p95', sortDir = -1, selected = new Set(), firstLoad = true;
+
+const $ = id => document.getElementById(id);
+const esc = s => String(s).replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+const colorOf = name => COLORS[data.rows.map(s => s.api).sort().indexOf(name) % COLORS.length];
+const fmtD = d => d === null ? '-' : (d > 0 ? '+' : '') + d.toFixed(1) + '%';
+const clsD = d => d === null ? '' : (d > data.alertPct ? 'bad' : (d < 0 ? 'good' : ''));
+
+async function load() {
+  data = await (await fetch('/api/compare')).json();
+  trend = await (await fetch('/api/trend')).json();
+  if (firstLoad) { data.rows.forEach(s => selected.add(s.api)); firstLoad = false; }
+  render();
+}
+
+function render() {
+  $('runinfo').textContent = data.runId
+    ? `Latest run: ${data.runId} | runs stored: ${data.runCount} | baseline: average of up to ${data.baselineRuns} earlier runs | ALERT if more than +${data.alertPct}% (and a minimum increase in ms)`
+    : 'No runs yet. Click "Start a new run".';
+  const rows = [...data.rows].sort((a, b) => {
+    const x = a[sortKey], y = b[sortKey];
+    if (x === null) return 1; if (y === null) return -1;
+    return (typeof x === 'string' ? x.localeCompare(y) : x - y) * sortDir;
+  });
+  $('tbl').tBodies[0].innerHTML = rows.map(s => `
+    <tr class="${s.status === 'ALERT' ? 'reg' : ''}">
+      <td><input type="checkbox" data-api="${esc(s.api)}" ${selected.has(s.api) ? 'checked' : ''}></td>
+      <td><span style="color:${colorOf(s.api)}">&#9632;</span> ${esc(s.api)}</td>
+      <td>${s.samples}</td><td>${s.failures}</td><td>${s.avg}</td>
+      <td>${s.p90}</td><td class="${clsD(s.d90)}">${fmtD(s.d90)}</td>
+      <td>${s.p95}</td><td class="${clsD(s.d95)}">${fmtD(s.d95)}</td>
+      <td>${s.p99}</td><td class="${clsD(s.d99)}">${fmtD(s.d99)}</td>
+      <td class="${s.status === 'ALERT' ? 'bad' : ''}">${esc(s.status)}</td></tr>`).join('');
+  drawBars(rows.filter(s => selected.has(s.api)));
+  drawTrend();
+}
+
+function drawBars(rows) {
+  $('legend').innerHTML = METRICS.map(m => `<span><i style="background:${m[2]}"></i>${m[1]} latest</span>`).join('')
+    + '<span><i style="background:#cbd5e1"></i>baseline</span>';
+  if (!rows.length) { $('bars').innerHTML = '<p>Select at least one API.</p>'; return; }
+  const max = Math.max(1, ...rows.flatMap(s => METRICS.flatMap(m => [s[m[0]], s[m[3]] || 0])));
+  const step = 14, rowH = step * METRICS.length * 2 + 12, W = 900, labelW = 170, plotW = W - labelW - 60;
+  let svg = `<svg width="${W}" height="${rows.length * rowH + 4}">`;
+  rows.forEach((s, i) => {
+    const y0 = i * rowH;
+    svg += `<text x="0" y="${y0 + rowH / 2}">${esc(s.api)}</text>`;
+    METRICS.forEach((m, j) => {
+      const y = y0 + j * step * 2;
+      const w = s[m[0]] / max * plotW;
+      svg += `<rect x="${labelW}" y="${y}" width="${w}" height="${step - 2}" fill="${m[2]}"></rect><text x="${labelW + w + 4}" y="${y + 10}">${s[m[0]]}</text>`;
+      if (s[m[3]] !== null) {
+        const bw = s[m[3]] / max * plotW;
+        svg += `<rect x="${labelW}" y="${y + step}" width="${bw}" height="${step - 2}" fill="#cbd5e1"></rect><text x="${labelW + bw + 4}" y="${y + step + 10}">${s[m[3]]}</text>`;
+      }
+    });
+  });
+  $('bars').innerHTML = svg + '</svg>';
+}
+
+function drawTrend() {
+  const metric = $('metric').value;
+  const apis = [...selected].filter(a => trend.series[a]);
+  $('tlegend').innerHTML = apis.map(a => `<span><i style="background:${colorOf(a)}"></i>${esc(a)}</span>`).join('');
+  if (!apis.length || !trend.runs.length) { $('trend').innerHTML = '<p>No data to chart yet.</p>'; return; }
+  const n = trend.runs.length;
+  const all = apis.flatMap(a => trend.series[a][metric]).filter(v => v !== null);
+  const max = Math.max(1, ...all);
+  const W = 900, H = 260, L = 45, B = 22, T = 8, R = 10;
+  const px = i => L + (n === 1 ? (W - L - R) / 2 : i / (n - 1) * (W - L - R));
+  const py = v => T + (1 - v / max) * (H - T - B);
+  let svg = `<svg width="${W}" height="${H}">`;
+  for (let k = 0; k <= 4; k++) {
+    const v = max * k / 4, y = py(v);
+    svg += `<line x1="${L}" x2="${W - R}" y1="${y}" y2="${y}" stroke="#e5e7eb"></line><text x="2" y="${y + 4}">${Math.round(v)}</text>`;
+  }
+  svg += `<text x="${L}" y="${H - 6}">oldest run</text><text x="${W - R - 55}" y="${H - 6}">latest run</text>`;
+  apis.forEach(a => {
+    const c = colorOf(a), vals = trend.series[a][metric];
+    const pts = vals.map((v, i) => v === null ? null : `${px(i)},${py(v)}`).filter(Boolean).join(' ');
+    svg += `<polyline fill="none" stroke="${c}" stroke-width="2" points="${pts}"></polyline>`;
+    vals.forEach((v, i) => {
+      if (v !== null) svg += `<circle cx="${px(i)}" cy="${py(v)}" r="3" fill="${c}"><title>${esc(a)} ${metric.toUpperCase()}: ${v} ms\nrun ${esc(trend.runs[i])}</title></circle>`;
+    });
+  });
+  $('trend').innerHTML = svg + '</svg>';
+}
+
+async function startRun() {
+  const btn = $('run');
+  btn.disabled = true; $('msg').textContent = 'Run in progress. This can take several minutes...';
+  try {
+    const r = await fetch('/api/run', { method: 'POST' });
+    if (r.status === 409) { $('msg').textContent = 'A run is already in progress.'; return; }
+    if (!r.ok) { $('msg').textContent = 'Run failed: ' + (await r.json()).error; return; }
+    $('msg').textContent = 'Finished at ' + new Date().toLocaleTimeString();
+    await load();
+  } catch (e) {
+    $('msg').textContent = 'Run failed: ' + e;
+  } finally { btn.disabled = false; }
+}
+
+$('run').onclick = startRun;
+$('metric').onchange = drawTrend;
+$('selAll').onclick = () => { data.rows.forEach(s => selected.add(s.api)); render(); };
+$('selNone').onclick = () => { selected.clear(); render(); };
+$('tbl').tHead.onclick = e => {
+  const k = e.target.dataset && e.target.dataset.k;
+  if (!k || k === 'sel') return;
+  sortDir = sortKey === k ? -sortDir : (k === 'api' || k === 'status' ? 1 : -1); sortKey = k; render();
+};
+$('tbl').tBodies[0].onchange = e => {
+  const a = e.target.dataset.api;
+  if (a === undefined) return;
+  e.target.checked ? selected.add(a) : selected.delete(a);
+  render();
+};
+load();
+</script>
+</body>
+</html>
